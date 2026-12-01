@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 description = "MCP server for desktop automation - screenshots, mouse, and keyboard control"
 license = "MIT"
-repository = "https://github.com/scottjellis/desktop-mcp"
+repository = "https://github.com/sje397/desktop-mcp"
 keywords = ["mcp", "automation", "desktop", "screenshots"]
 categories = ["development-tools", "gui"]
 

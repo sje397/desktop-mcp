@@ -73,8 +73,9 @@ fn ensure_screen_recording() -> Result<(), String> {
          rather than returning a screenshot of the wallpaper. macOS has just been \
          asked to show the permission dialog; if it did not appear, add this app \
          under System Settings > Privacy & Security > Screen Recording. \
-         The grant is only picked up at process start, so restart the server \
-         afterwards (launchctl kickstart -k gui/$(id -u)/com.lex.desktop-mcp)."
+         The grant is only sampled when the process starts, so the server has to \
+         be restarted before it takes effect — if it runs as a LaunchAgent, \
+         `launchctl kickstart -k gui/$(id -u)/<your-agent-label>`."
             .to_string(),
     )
 }

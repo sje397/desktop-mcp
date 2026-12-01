@@ -1,147 +1,170 @@
 # desktop-mcp
 
-A Model Context Protocol (MCP) server for desktop automation. Capture screenshots, control mouse and keyboard - all through a clean MCP interface.
+An MCP server that lets a model see and drive a macOS desktop: take screenshots,
+move the mouse, click and drag, type, and press keys. Nine tools over the Model
+Context Protocol, in Rust, with no runtime dependencies.
 
-## Features
+macOS only for now. The input and capture layers are platform code; the protocol
+half is portable.
 
-- **Screenshot capture** with automatic downscaling (configurable resolution and quality)
-- **Mouse control** - move, click, double-click, drag
-- **Keyboard input** - key taps with modifiers, text typing
-- **Cross-platform** - macOS support (Windows/Linux planned)
+## Tools
 
-## Installation
+| Tool | What it does |
+|---|---|
+| `screen_capture` | Screenshot of a whole screen or a region, returned as a downscaled JPEG |
+| `get_screen_info` | List the attached screens with their bounds and scale |
+| `mouse_move` | Move the cursor |
+| `mouse_click` | Click, double-click, or a specific button, at the current or a given position |
+| `mouse_drag` | Drag from one point to another over a duration |
+| `mouse_scroll` | Scroll the wheel, horizontally or vertically |
+| `get_mouse_position` | Read the cursor position |
+| `key_tap` | One key, with optional modifiers (shift, control, alt, meta) |
+| `type_text` | Type a string, with a per-character delay |
 
-### Build from source
+`screen_capture` takes `screen_index`, an optional `region` (in the same logical
+pixels `get_screen_info` reports), and `max_width` / `max_height` / `quality`
+(defaults 1280, 720, 80). Returns `{"data": "<base64 jpeg>", ...}`.
+
+## Build
+
+Requires a recent stable Rust toolchain. Nothing else.
 
 ```bash
-git clone https://github.com/scottjellis/desktop-mcp
+git clone git@github.com:sje397/desktop-mcp.git
 cd desktop-mcp
-cargo build --release
+./scripts/setup-signing.sh      # once, creates a local signing identity
+./scripts/build.sh              # build and sign
 ```
 
-The binary will be at `target/release/desktop-mcp`.
+The binary is `target/release/desktop-mcp`.
 
-## Usage
+`cargo build --release` also works, and produces a server that runs — but it
+will not hold a permission grant across a rebuild. The build script exists to
+make one thing true that a passing `cargo build` does not: the signature macOS
+records your grant against stays the same from one build to the next.
 
-### With Claude Desktop / MCP Client
+**Why signing matters.** macOS records a privacy grant against the code's
+*designated requirement*. For an ad-hoc signed binary — what `cargo build`
+produces — that requirement is the build's cdhash, a hash of the code. Rebuild
+and the grant stops matching, while the switch in System Settings still reads as
+on. The grant is not revoked, it just no longer describes the binary in front of
+it, and nothing tells you. Signing with a certificate makes the requirement
+`identifier X and certificate leaf Y`, neither of which changes when the code
+does.
 
-Add to your MCP configuration:
+That needs a self-signed certificate, which `setup-signing.sh` creates in its own
+keychain. Its trust step requires a human once:
+
+```bash
+./scripts/setup-signing.sh --grant-trust   # one approval prompt per policy
+./scripts/setup-signing.sh --verify        # confirm codesign can use it
+```
+
+If you skip that, `codesign` answers `no identity found`, which means "not
+trusted", not "not present".
+
+`./scripts/build.sh --adhoc` signs without the certificate. It needs no keychain
+and cannot prompt, at the cost of a fresh permission grant after every rebuild.
+
+## Permissions
+
+Two grants, both in System Settings → Privacy & Security.
+
+**Screen Recording** is required for capture. The failure mode is the reason
+this server asks explicitly rather than just trying: a process without the grant
+can still call the capture API, and it *succeeds*. You get a real image of the
+desktop wallpaper, with no error, nothing in the pixels and nothing in the
+metadata to say so. So `screen_capture` preflights, raises the system dialog if
+the grant is missing, and returns an error rather than a plausible-looking
+wrong answer.
+
+**Accessibility** is required for `rdev` to synthesise input. Without it the
+mouse and keyboard tools fail at the point of use.
+
+Two things about granting that catch people out:
+
+- The grant is sampled when the process starts. Grant it, then restart the
+  server; a run that was already going will keep answering as it did before.
+- macOS attributes the request to the *responsible* process, which for a spawned
+  child is usually the parent. If your MCP client launches this over stdio, the
+  grant may be recorded against the client rather than the server. Running it as
+  its own LaunchAgent (below) removes the ambiguity — and is also the only
+  arrangement that works when the client is a system LaunchDaemon, since that
+  puts the whole process tree outside the user's GUI session where captures of
+  other applications are refused regardless of what is granted.
+
+## Transports
+
+### stdio (default)
+
+The MCP client spawns the server and speaks JSON-RPC over stdin/stdout.
 
 ```json
 {
-  "servers": [
-    {
-      "name": "desktop",
-      "type": "stdio",
-      "command": "/path/to/desktop-mcp",
-      "args": [],
-      "enabled": true
+  "mcpServers": {
+    "desktop": {
+      "command": "/absolute/path/to/desktop-mcp",
+      "args": []
     }
-  ]
+  }
 }
 ```
 
-### Available Tools
+Point `command` at the path `build.sh` signed. If you copy the binary elsewhere,
+sign the copy (`codesign --force --sign … --identifier …`) — an unsigned copy is
+a different client as far as TCC is concerned.
 
-#### `screen_capture`
-Capture a screenshot of the entire screen or a specific region.
+### HTTP
 
-```json
-{
-  "region": { "x": 0, "y": 0, "width": 800, "height": 600 },
-  "max_width": 1280,
-  "max_height": 720,
-  "quality": 80
-}
+```bash
+desktop-mcp --http 127.0.0.1:8777
 ```
 
-Returns base64-encoded JPEG with automatic downscaling for efficient transmission.
+Same JSON-RPC, one request per POST, one JSON response, at
+`http://127.0.0.1:8777/mcp`. Use this to run the server independently of the
+client, as a LaunchAgent in your GUI session:
 
-#### `mouse_move`
-Move the mouse cursor to a specific position.
-
-```json
-{ "x": 100, "y": 200 }
+```bash
+./scripts/build.sh --service
 ```
 
-#### `mouse_click`
-Click the mouse at current or specified position.
+That installs to `~/Applications/desktop-mcp`, writes
+`~/Library/LaunchAgents/com.sje397.desktop-mcp.plist`, and starts it. Logs go to
+`~/Library/Logs/desktop-mcp.log`. Re-run the same command to update; it boots
+the old job out first, so launchd picks up the new definition.
 
-```json
-{
-  "x": 100,
-  "y": 200,
-  "button": "left",
-  "double_click": false
-}
-```
+`APP_ID` and `AGENT_LABEL` are environment overrides if you want your own
+namespace. Change `APP_ID` *before* you grant anything: it is half of what the
+grant is recorded against.
 
-#### `mouse_drag`
-Drag from one position to another.
+## Safety
 
-```json
-{
-  "from_x": 100,
-  "from_y": 200,
-  "to_x": 300,
-  "to_y": 400,
-  "button": "left",
-  "duration_ms": 500
-}
-```
+This gives whatever is on the other end of the connection full control of the
+mouse, keyboard and screen. There is no confirmation step and no sandbox: a
+`type_text` call types into whatever has focus, including a terminal.
 
-#### `key_tap`
-Press a single key with optional modifiers.
-
-```json
-{
-  "key": "c",
-  "modifiers": ["meta"]
-}
-```
-
-#### `type_text`
-Type a string of text.
-
-```json
-{
-  "text": "Hello, world!",
-  "delay_ms": 20
-}
-```
-
-#### `get_screen_info`
-Get information about available screens.
-
-## macOS Permissions
-
-On macOS, you'll need to grant permissions:
-
-1. **Screen Recording** - System Preferences → Privacy & Security → Screen Recording
-2. **Accessibility** - System Preferences → Privacy & Security → Accessibility
-
-Add permission for the terminal/application running the MCP server.
+- Don't expose the HTTP transport beyond loopback. It has no authentication.
+- Treat the MCP client's own trust boundary as this server's trust boundary.
+- Closing the lid and walking away does not stop it.
 
 ## Development
 
 ```bash
-# Build debug
-cargo build
-
-# Build release
-cargo build --release
-
-# Run tests
+cargo build                 # debug
 cargo test
+./scripts/build.sh          # signed release, in place
+./scripts/build.sh --no-sign
 ```
+
+`./scripts/setup-signing.sh --show` prints which identity and keychain are in use
+and what the keychain reports.
 
 ## License
 
-MIT
+MIT. See [LICENSE](LICENSE).
 
 ## Credits
 
-Built with:
-- [rdev](https://github.com/Narsil/rdev) - Cross-platform input simulation
-- [screenshots](https://github.com/nicholaslee119/screenshots-rs) - Screen capture
-- [image](https://github.com/image-rs/image) - Image processing
+Built on [rdev](https://github.com/Narsil/rdev) (input simulation),
+[screenshots](https://github.com/nicholaslee119/screenshots-rs) (capture) and
+[image](https://github.com/image-rs/image) (scaling and JPEG encoding).
