@@ -924,6 +924,28 @@ fn handle_request(request: &JsonRpcRequest) -> JsonRpcResponse {
 fn main() {
     eprintln!("desktop-mcp v{} starting...", env!("CARGO_PKG_VERSION"));
 
+    // Transport selection.
+    //
+    // stdio (default) can only ever run as a child of the MCP client, and when
+    // that client is a system LaunchDaemon the whole tree lives outside the
+    // user's GUI session -- where macOS refuses to return other applications'
+    // window content to a screenshot, regardless of the Screen Recording
+    // grant. --http lets the server run as a LaunchAgent in gui/<uid> instead,
+    // where capture works, and the client connects over loopback.
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(pos) = args.iter().position(|a| a == "--http") {
+        let addr = args
+            .get(pos + 1)
+            .cloned()
+            .unwrap_or_else(|| "127.0.0.1:8777".to_string());
+        run_http(&addr);
+        return;
+    }
+
+    run_stdio();
+}
+
+fn run_stdio() {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
 
@@ -954,4 +976,135 @@ fn main() {
         writeln!(stdout, "{}", response_json).unwrap();
         stdout.flush().unwrap();
     }
+}
+
+// ============================================================================
+// HTTP transport (streamable-http over loopback)
+//
+// Speaks the same JSON-RPC as the stdio path, one request per POST, one JSON
+// response per call. Enough for Lex's HttpTransport, which posts
+// application/json and reads application/json back.
+// ============================================================================
+
+fn run_http(addr: &str) {
+    use std::net::TcpListener;
+
+    let listener = match TcpListener::bind(addr) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("desktop-mcp: failed to bind {}: {}", addr, e);
+            std::process::exit(1);
+        }
+    };
+
+    eprintln!("desktop-mcp http listening on http://{}/mcp", addr);
+
+    for stream in listener.incoming() {
+        match stream {
+            Ok(s) => {
+                thread::spawn(move || {
+                    if let Err(e) = handle_http(s) {
+                        eprintln!("desktop-mcp http: connection error: {}", e);
+                    }
+                });
+            }
+            Err(e) => eprintln!("desktop-mcp http: accept error: {}", e),
+        }
+    }
+}
+
+fn handle_http(mut stream: std::net::TcpStream) -> io::Result<()> {
+    use std::io::Read;
+
+    stream.set_read_timeout(Some(Duration::from_secs(30)))?;
+
+    // Read headers, stopping at the blank line.
+    let mut buf: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let head_end = loop {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            return Ok(()); // client closed without a request
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(p) = find_subslice(&buf, b"\r\n\r\n") {
+            break p + 4;
+        }
+        if buf.len() > 64 * 1024 {
+            return Ok(()); // absurd header block; drop it
+        }
+    };
+
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let request_line = lines.next().unwrap_or_default().to_string();
+
+    let mut content_length = 0usize;
+    for line in lines {
+        if let Some((key, value)) = line.split_once(':') {
+            if key.trim().eq_ignore_ascii_case("content-length") {
+                content_length = value.trim().parse().unwrap_or(0);
+            }
+        }
+    }
+
+    let mut body = buf[head_end..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut chunk)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+
+    let method = request_line.split_whitespace().next().unwrap_or("");
+
+    // Health probe: lets a supervisor (or a human with curl) tell a live
+    // server from a listening-but-broken one without speaking JSON-RPC.
+    if method == "GET" {
+        return respond(&mut stream, "200 OK", "text/plain", "desktop-mcp ok");
+    }
+
+    if method != "POST" {
+        return respond(&mut stream, "405 Method Not Allowed", "text/plain", "POST only");
+    }
+
+    let text = String::from_utf8_lossy(&body).to_string();
+    let request: JsonRpcRequest = match serde_json::from_str(&text) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("desktop-mcp http: bad JSON: {} - body: {}", e, text);
+            return respond(&mut stream, "400 Bad Request", "text/plain", "bad json-rpc body");
+        }
+    };
+
+    // A notification carries no id and expects no reply body.
+    if request.id.is_none() {
+        return respond(&mut stream, "202 Accepted", "text/plain", "");
+    }
+
+    let response = handle_request(&request);
+    let json = serde_json::to_string(&response).unwrap_or_else(|_| "{}".to_string());
+    respond(&mut stream, "200 OK", "application/json", &json)
+}
+
+fn respond(
+    stream: &mut std::net::TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &str,
+) -> io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        status,
+        content_type,
+        body.len(),
+        body
+    )?;
+    stream.flush()
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
