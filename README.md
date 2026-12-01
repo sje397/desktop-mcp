@@ -91,10 +91,20 @@ first run, clear the flag the download carried:
 
     xattr -d com.apple.quarantine /usr/local/bin/desktop-mcp
 
-What has been verified about the package: its payload holds exactly that one
-path, the binary in it is byte-identical to the one the build produced (sha256
-compared, not a stated version), and the binary extracted from the payload
-answers an `initialize` / `tools/list` handshake with all nine tools. The one
+What has been verified about the package: extracting its payload lands exactly
+one file, at that path; the landed binary's sha256 equals the one the build just
+produced; and it answers an `initialize` / `tools/list` handshake with all nine
+tools.
+
+The listing needs a caveat, because `pkgutil --payload-files` names more than
+one entry: `./usr/local/bin/._desktop-mcp` appears beside the binary. That is an
+AppleDouble member carrying the file's extended attributes — every file this
+build creates carries `com.apple.provenance`, which cannot be removed — and it
+merges back into the file on extraction rather than landing next to it. The
+names in a listing cannot tell a sidecar from an installed file, so the claim is
+checked by extracting with `pax` and counting what lands, not by reading the
+listing. (`pkgutil --expand-full` is not the instrument here: it materialises
+those members as files, which is a property of the extractor.) The one
 step not exercised is the installer run itself, which needs root. Each release
 lists the package's sha256; `shasum -a 256 desktop-mcp-0.1.0.pkg` should match.
 
