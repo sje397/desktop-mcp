@@ -118,14 +118,72 @@ verify_trust() {
     return 1
 }
 
+identity_exists() {
+    security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -q "\"$IDENTITY\""
+}
+
+# Two different faults end in "codesign cannot sign", and they need different
+# answers: a certificate that is not trusted, and a session that cannot see the
+# keychain holding it. Both produce the identical message.
+#
+# find-identity reads the keychain BY PATH and finds the identity; codesign looks
+# it up through the SESSION's keychain search list. A session whose list lacks
+# the signing keychain — ssh, a launchd job outside the user's GUI session, a
+# build runner — fails exactly as an untrusted certificate does. Being told to
+# re-trust a certificate that is already trusted sends you round a loop that
+# cannot terminate.
+#
+# Nothing is printed about trust until this has been ruled out.
+explain_failure() {
+    if identity_exists && ! security list-keychains 2>/dev/null | grep -qF "$KEYCHAIN"; then
+        cat >&2 <<MSG
+
+The identity is present and valid, but this session cannot see its keychain, so
+codesign answers "no identity found" whatever the certificate's trust settings
+say. codesign searches the keychains on the session's search list; find-identity
+does not, which is why the two disagree.
+
+The search list for this session:
+$(security list-keychains 2>&1 | sed 's/^/  /')
+
+Run this from a Terminal window in the logged-in GUI session, as the user who
+owns the keychain. An ssh session, a cron job, or a process started by a system
+daemon usually has a search list without it.
+
+MSG
+        exit 3
+    fi
+
+    cat >&2 <<MSG
+
+The certificate exists but codesign will not use it, because it is not trusted
+for code signing yet. That needs a person, and no script can supply it: the
+admin trust-settings right is gated on "entitled" or "authenticate-admin", so
+root does not bypass it.
+
+Run this in your own Terminal window. It raises one approval prompt per policy
+(two); the certificate is valid for 10 years, so it is a one-time cost:
+
+    $PWD/scripts/setup-signing.sh --grant-trust
+
+Under sudo it writes the setting system-wide, into the System keychain rather
+than your login keychain:
+
+    sudo $PWD/scripts/setup-signing.sh --grant-trust
+
+MSG
+    exit 2
+}
+
 if [ "${1:-}" = "--verify" ]; then
     if verify_trust; then
         echo "codesign signs with '$IDENTITY'"
         exit 0
     fi
     echo "codesign cannot sign with '$IDENTITY'" >&2
-    exit 1
+    explain_failure
 fi
+
 
 if [ "${1:-}" = "--grant-trust" ]; then
     grant_trust
@@ -144,10 +202,6 @@ if [ "${1:-}" = "--show" ]; then
     security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null || true
     exit 0
 fi
-
-identity_exists() {
-    security find-identity -p codesigning "$KEYCHAIN" 2>/dev/null | grep -q "\"$IDENTITY\""
-}
 
 if identity_exists; then
     echo "signing identity '$IDENTITY' already present in $KEYCHAIN"
@@ -246,23 +300,4 @@ if grant_trust 2>/dev/null && verify_trust; then
     exit 0
 fi
 
-cat <<MSG
-
-The certificate exists but codesign will not use it, because it is not trusted
-for code signing yet. That needs your approval, and no script can supply it: the
-admin trust-settings right is gated on "entitled" or "authenticate-admin", so
-root does not bypass it.
-
-Run this in your own Terminal window, not through a build runner or a remote
-shell. It raises one approval prompt per policy (two). The certificate is valid
-for 10 years, so it is a one-time cost:
-
-    $PWD/scripts/setup-signing.sh --grant-trust
-
-Run it under sudo to write the setting system-wide, into the System keychain
-rather than your login keychain:
-
-    sudo $PWD/scripts/setup-signing.sh --grant-trust
-
-MSG
-exit 2
+explain_failure
