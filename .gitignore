@@ -15,3 +15,6 @@ Thumbs.db
 # Cargo.lock is usually committed for binaries
 # but uncomment if you want to ignore it
 # Cargo.lock
+
+# Packaging output (scripts/package.sh)
+/dist/
