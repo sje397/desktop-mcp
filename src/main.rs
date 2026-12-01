@@ -9,6 +9,80 @@ use std::thread;
 use std::time::Duration;
 
 // ============================================================================
+// Screen Recording permission
+// ============================================================================
+//
+// Asking is not optional, and not because of politeness. A process without the
+// Screen Recording grant can still call the capture API, and it SUCCEEDS: it
+// gets back a real image of the desktop wallpaper, with no error, no warning
+// and nothing in the pixels or the metadata that says so. Measured 2026-12-01.
+// So the failure mode of a missing grant is not "capture failed", it is
+// "captured a picture of the wrong thing and reported success", which a caller
+// cannot tell from a working capture of an empty desktop.
+//
+// `screenshots` (0.8) never calls these, so without them the app is never
+// enrolled in the Screen Recording list and the user has nothing to switch on.
+// Preflight answers without side effects; Request raises the system dialog and
+// puts the app in the list, switched off.
+//
+// Granting does not take effect in a running process: macOS samples the
+// authorisation when the process first asks. After a grant the server has to be
+// restarted, which is why the error below says so rather than inviting a retry
+// that would fail the same way.
+#[cfg(target_os = "macos")]
+mod screen_recording {
+    extern "C" {
+        fn CGPreflightScreenCaptureAccess() -> bool;
+        fn CGRequestScreenCaptureAccess() -> bool;
+    }
+
+    /// True if this process already holds the grant. No side effects.
+    pub fn granted() -> bool {
+        unsafe { CGPreflightScreenCaptureAccess() }
+    }
+
+    /// Ask macOS to enrol this app and show the dialog. Returns the same answer
+    /// as `granted()`: false on the first call, always, because the user has
+    /// not clicked yet.
+    pub fn request() -> bool {
+        unsafe { CGRequestScreenCaptureAccess() }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod screen_recording {
+    pub fn granted() -> bool {
+        true
+    }
+    pub fn request() -> bool {
+        true
+    }
+}
+
+/// Refuse to hand back a wallpaper-with-a-success-status.
+fn ensure_screen_recording() -> Result<(), String> {
+    if screen_recording::granted() {
+        return Ok(());
+    }
+
+    // Raises the system dialog and enrols the app in the settings list.
+    let _ = screen_recording::request();
+
+    Err(
+        "Screen Recording permission is not granted, so the capture was abandoned \
+         rather than returning a screenshot of the wallpaper. macOS has just been \
+         asked to show the permission dialog; if it did not appear, add this app \
+         under System Settings > Privacy & Security > Screen Recording. \
+         The grant is only picked up at process start, so restart the server \
+         afterwards (launchctl kickstart -k gui/$(id -u)/com.lex.desktop-mcp)."
+            .to_string(),
+    )
+}
+
+// ============================================================================
+// MCP Protocol Types
+// ============================================================================
+// ============================================================================
 // MCP Protocol Types
 // ============================================================================
 
@@ -237,6 +311,8 @@ fn capture_screenshot(
     max_height: u32,
     _quality: u8, // TODO: implement quality control for JPEG encoder
 ) -> Result<String, String> {
+    ensure_screen_recording()?;
+
     // Capture screenshot
     let screens = Screen::all().map_err(|e| format!("Failed to get screens: {:?}", e))?;
     let idx = screen_index.unwrap_or(0);
