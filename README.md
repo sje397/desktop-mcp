@@ -66,6 +66,41 @@ trusted", not "not present".
 `./scripts/build.sh --adhoc` signs without the certificate. It needs no keychain
 and cannot prompt, at the cost of a fresh permission grant after every rebuild.
 
+To assemble a release rather than install one, `./scripts/package.sh` writes
+`dist/desktop-mcp-<version>.pkg`. It verifies its own output before it will
+report success: the payload path, the binary's hash against the one just built,
+and a real `tools/list` round trip through the packaged executable.
+
+## Installing a release build
+
+Releases carry `desktop-mcp-0.1.0.pkg`. It installs one file and nothing else:
+
+    /usr/local/bin/desktop-mcp
+
+    sudo installer -pkg desktop-mcp-0.1.0.pkg -target /
+
+A double-click does the same thing. The admin password is needed because
+`/usr/local/bin` is root-owned, which is also why there is no user-level
+install to offer. No launch agent, no daemon, no config: the binary is started
+by whatever MCP client you point at it, so read Transports below for the command
+line to give it.
+
+The package is not signed with an Apple Developer ID, so Gatekeeper describes it
+as being from an unidentified developer. If the installed binary is refused on
+first run, clear the flag the download carried:
+
+    xattr -d com.apple.quarantine /usr/local/bin/desktop-mcp
+
+What has been verified about the package: its payload holds exactly that one
+path, the binary in it is byte-identical to the one the build produced (sha256
+compared, not a stated version), and the binary extracted from the payload
+answers an `initialize` / `tools/list` handshake with all nine tools. The one
+step not exercised is the installer run itself, which needs root. Each release
+lists the package's sha256; `shasum -a 256 desktop-mcp-0.1.0.pkg` should match.
+
+Two permissions are still needed, and they are the same two a locally built
+server needs. See below.
+
 ## Permissions
 
 Two grants, both in System Settings → Privacy & Security.
