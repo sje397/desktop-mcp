@@ -7,6 +7,10 @@ Context Protocol, in Rust, with no runtime dependencies.
 macOS only for now. The input and capture layers are platform code; the protocol
 half is portable.
 
+Two routes in: [Releases](https://github.com/sje397/desktop-mcp/releases/latest)
+carry an installable `.pkg`, or build it from source in a few minutes — see
+Build. Either way you need the two permissions described below.
+
 ## Tools
 
 | Tool | What it does |
@@ -73,7 +77,8 @@ and a real `tools/list` round trip through the packaged executable.
 
 ## Installing a release build
 
-Releases carry `desktop-mcp-0.1.0.pkg`. It installs one file and nothing else:
+Releases carry
+[`desktop-mcp-0.1.0.pkg`](https://github.com/sje397/desktop-mcp/releases/latest). It installs one file and nothing else:
 
     /usr/local/bin/desktop-mcp
 
