@@ -30,7 +30,7 @@ pixels `get_screen_info` reports), and `max_width` / `max_height` / `quality`
 Requires a recent stable Rust toolchain. Nothing else.
 
 ```bash
-git clone git@github.com:sje397/desktop-mcp.git
+git clone https://github.com/sje397/desktop-mcp.git
 cd desktop-mcp
 ./scripts/setup-signing.sh      # once, creates a local signing identity
 ./scripts/build.sh              # build and sign
