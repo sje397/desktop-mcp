@@ -20,8 +20,8 @@
 #   ./scripts/build.sh --no-sign       build only, for a throwaway test
 #
 # Environment:
-#   SIGNING_IDENTITY   code-signing identity name      (default clint-dev)
-#   SIGNING_KEYCHAIN   keychain holding that identity  (default clint-signing)
+#   SIGNING_IDENTITY   code-signing identity name      (default desktop-mcp-dev)
+#   SIGNING_KEYCHAIN   keychain holding that identity  (default desktop-mcp-signing)
 #   APP_ID             the identifier TCC records      (default au.com.scottellis.desktopmcp)
 #   AGENT_LABEL        LaunchAgent label for --service (default com.sje397.desktop-mcp)
 set -euo pipefail
@@ -35,9 +35,21 @@ if ! command -v cargo >/dev/null 2>&1 && [ -x "$HOME/.cargo/bin/cargo" ]; then
     PATH="$HOME/.cargo/bin:$PATH"
 fi
 
-IDENTITY="${SIGNING_IDENTITY:-clint-dev}"
-KEYCHAIN="${SIGNING_KEYCHAIN:-$HOME/Library/Keychains/clint-signing.keychain-db}"
-PASSWORD_FILE="${SIGNING_DIR:-$HOME/Library/Application Support/clint/signing}/keychain-password"
+# A DEDICATED IDENTITY, NOT THE SHARED clint-dev ONE (Scott, 2026-12-05).
+#
+# TCC grants anchor on the designated requirement: identifier AND certificate
+# leaf. Two apps on one certificate hold separate grants today, but the moment
+# either build loses its identifier the requirement collapses to the leaf
+# alone and every binary carrying that leaf satisfies both apps' grants — the
+# permissions merge. A dedicated leaf removes that class structurally, and
+# keeps this app's permission set visibly its own in System Settings.
+#
+# Cost, once: the existing grants for this app are anchored to the old leaf,
+# so after the switch macOS sees a new app and Screen Recording and
+# Accessibility must be granted again. clint keeps its own grants untouched.
+IDENTITY="${SIGNING_IDENTITY:-desktop-mcp-dev}"
+KEYCHAIN="${SIGNING_KEYCHAIN:-$HOME/Library/Keychains/desktop-mcp-signing.keychain-db}"
+PASSWORD_FILE="${SIGNING_DIR:-$HOME/Library/Application Support/desktop-mcp/signing}/keychain-password"
 APP_ID="${APP_ID:-au.com.scottellis.desktopmcp}"
 AGENT_LABEL="${AGENT_LABEL:-com.sje397.desktop-mcp}"
 BIN="target/release/desktop-mcp"
